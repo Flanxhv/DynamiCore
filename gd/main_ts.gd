@@ -2,6 +2,8 @@ extends Node2D
 @export var note_scene: PackedScene
 @export var bg_brightness: float = 0.4 # 預設亮度 40% (避免背景太亮妨礙看譜)
 
+var is_intro_playing: bool = true
+
 var current_note_idx: int = 0
 var spawn_lead_time: float = 2.0 
 var game_time: float = 0.0 
@@ -47,6 +49,7 @@ var current_warning_idx: int = 0
 @onready var ap_label = $HUD/AP_Overlay/AP_Center/AP_Label
 
 const HIT_PARTICLES_SCENE = preload("res://tscn/HitParticles.tscn")
+const SONG_INTRO_SCENE = preload("res://tscn/SongIntro.tscn")
 const PARTICLE_POOL_SIZE: int = 16
 var particle_pools: Dictionary = {
 	"BottomTrack": [],
@@ -68,6 +71,18 @@ var hold_particle_pools: Dictionary = {
 	"RightTrack": []
 }
 
+const HIT_BEAM_POOL_SIZE: int = 64 # 每軌上限（三軌共 192 個，可依需求再調高）
+var hit_beam_pools: Dictionary = {
+	"BottomTrack": [],
+	"LeftTrack": [],
+	"RightTrack": []
+}
+var hit_beam_pool_indices: Dictionary = {
+	"BottomTrack": 0,
+	"LeftTrack": 0,
+	"RightTrack": 0
+}
+var cached_beam_gradients: Dictionary = {}
 # 追蹤音符與粒子的對應關係 { note_instance_id: particle_node }
 var active_hold_particles: Dictionary = {}
 
@@ -119,11 +134,12 @@ func _ready():
 		offset_plus_btn.pressed.connect(_on_offset_plus_pressed)
 		_update_offset_label()
 
-	background.modulate = Color(Global.bg_brightness, Global.bg_brightness, Global.bg_brightness, 1.0)
+	background.modulate = Color(1.0, 1.0, 1.0, 1.0)
 	if Global.current_song_data.has("cover_path"):
 		background.texture = load_external_image(Global.current_song_data["cover_path"])
 		background.size = get_viewport_rect().size
 		background.position = Vector2(0, 0)
+	_set_gameplay_ui_visible(false)
 	var chart_path = Global.current_chart_path
 	var audio_path = Global.current_song_data["audio_path"]
 	song_label.text = Global.current_song_data["title"]
@@ -196,15 +212,16 @@ func _ready():
 	if audio_player.stream:
 		progress_bar.max_value = audio_player.stream.get_length()
 	
-	audio_player.play()
 	pause_button.pressed.connect(_on_pause_button_pressed)
 	restart_button.pressed.connect(_on_restart_button_pressed) #
 	quit_button.pressed.connect(_on_quit_button_pressed)
 	audio_player.finished.connect(_on_audio_finished)
 	_init_blur_material()
 	_init_particle_pools()
+	_init_hit_beam_pools()
 	_init_hold_particle_pools()
 	_prewarm_shaders()
+	_play_song_intro()
 
 func _prewarm_shaders():
 	var dummy = ColorRect.new()
@@ -255,7 +272,51 @@ func _init_hold_particle_pools():
 			target_track.add_child(p)
 			hold_particle_pools[track_name].append(p)
 
-# 開始 HOLD 特效（租借粒子節點）
+func _init_hit_beam_pools():
+	var effect_style = Global.get("hit_effect_style")
+	if effect_style == null:
+		effect_style = 1
+		
+	var tracks = {
+		"BottomTrack": track_bottom,
+		"LeftTrack": track_left,
+		"RightTrack": track_right
+	}
+	
+	for track_name in tracks.keys():
+		var target_track = tracks[track_name]
+		if target_track == null:
+			continue
+			
+		for i in range(HIT_BEAM_POOL_SIZE):
+			var effect: Control
+			if !effect_style:
+				effect = TextureRect.new()
+			else:
+				effect = ColorRect.new()
+				effect.material = blur_effect_material
+				
+			effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			effect.z_index = 5 # 保持光柱顯示在音符與判定線上方
+			effect.visible = false
+			target_track.add_child(effect)
+			hit_beam_pools[track_name].append(effect)
+
+func _get_cached_gradient_texture(hit_color: Color) -> GradientTexture2D:
+	var key = hit_color.to_html()
+	if not cached_beam_gradients.has(key):
+		var grad_tex = GradientTexture2D.new()
+		grad_tex.fill_from = Vector2(0, 1)
+		grad_tex.fill_to = Vector2(0, 0)
+		
+		var grad = Gradient.new()
+		grad.set_color(0, hit_color)
+		grad.set_color(1, Color(hit_color.r, hit_color.g, hit_color.b, 0.0))
+		grad_tex.gradient = grad
+		cached_beam_gradients[key] = grad_tex
+		
+	return cached_beam_gradients[key]
+	
 func start_hold_effect(note: Node2D):
 	if not Global.particle_effect_style:
 		return
@@ -535,7 +596,7 @@ func _process(delta):
 			# 1. 處理所有未點擊的音符頭部 (NORMAL, CHAIN, HOLD)
 			if not note.is_head_hit:
 				if note.current_time_diff <= 0.01:
-					spawn_hit_effect(note, Color(1.0, 1.0, 1.0, 0.8)) # 永遠是 PERFECT 白光
+					spawn_hit_effect(note, Color(1.0, 1.0, 1.0, 0.8))
 					note.hit_head()
 					current_combo += 1
 					_show_feedback("PERFECT")
@@ -655,7 +716,7 @@ func spawn_note(n, current_time):
 		
 
 func _unhandled_input(event):
-	if Global.auto_play:
+	if Global.auto_play or is_intro_playing:
 		return
 
 	# 1. 處理真實的手指觸控
@@ -796,15 +857,22 @@ func try_hit_note(touch_pos: Vector2):
 						timing_stats["LATE"] += 1
 			else:
 				# NORMAL / HOLD 判定
-				spawn_hit_effect(note, hit_color)
-				note.hit_head()
-				normal_hit_count += 1
+				if note.type == "HOLD" and ms_diff > 152 and ms_diff <= 234:
+					# HOLD 頭太早點擊 (Early Miss)：直接銷毀整根 HOLD，頭尾共計 2 個 MISS
+					spawn_hit_effect(note, hit_color)
+					note.miss_head()
+					normal_hit_count += 2
+				else:
+					spawn_hit_effect(note, hit_color)
+					note.hit_head()
+					normal_hit_count += 1
 			
 	# ★ 修正 3：只有當真的打到 NORMAL 或 HOLD 時，才觸發整體的判定狀態
 	if normal_hit_count > 0:
 		if ms_diff > 152 and ms_diff <= 234:
 			current_combo = 0
-			_show_feedback("MISS")
+			for i in range(normal_hit_count):
+				_show_feedback("MISS")
 			timing_stats["EARLY"] += normal_hit_count
 		elif abs(ms_diff) <= 59:
 			current_combo += normal_hit_count
@@ -986,6 +1054,7 @@ func _process_single_mixer_auto(delta: float, track: Node2D, paddle: Panel, side
 		if min_time_diff <= 0.08 and dist_to_target > 50.0:
 			var rush_speed = (dist_to_target / remaining_time) * 1.5
 			paddle.position.x = move_toward(paddle.position.x, target_clamped, rush_speed * delta)
+
 func check_hold_notes():
 	var active_notes = get_tree().get_nodes_in_group("notes")
 	
@@ -1009,12 +1078,7 @@ func check_hold_notes():
 		var current_time = game_time
 		var t_diff_tail = note.tail_time - current_time
 		
-		# 狀況 A：玩家手指離開了！
-		# 狀況 A：玩家手指離開了！
 		if not is_finger_still_on_it:
-			# ★ 核心修正：移除 > 0.0 的限制
-			# 只要距離尾巴小於 60ms（包含尾巴已經過線的負數時間）
-			# 且因為程式走到這代表 grace_timer 還沒破 0.15s，就該直接給予成功！
 			if t_diff_tail <= 0.060:
 				spawn_hit_effect(note, Color(1.0, 1.0, 1.0, 0.8))
 				note.hit_tail()
@@ -1024,7 +1088,7 @@ func check_hold_notes():
 				var grace_time = note.get_meta("grace_timer") if note.has_meta("grace_timer") else 0.0
 				grace_time += get_process_delta_time() # 累加玩家鬆開螢幕的時間
 				
-				if grace_time > 0.150: 
+				if grace_time > 0.234: 
 					note.break_hold()
 				else:
 					note.set_meta("grace_timer", grace_time)
@@ -1134,71 +1198,70 @@ func _init_blur_material():
 	
 	blur_effect_material = ShaderMaterial.new()
 	blur_effect_material.shader = shader
-	
 func spawn_hit_effect(note: Node2D, hit_color: Color):
-	# 假設 0 = 原版 (TextureRect), 1 = 新版收縮版 (Line2D)
-	var effect_style = Global.get("hit_effect_style")
-	if effect_style == null: effect_style = 1 # 防呆預設
+	var track = note.get_parent()
+	if track == null or not hit_beam_pools.has(track.name):
+		return
+		
+	var pool: Array = hit_beam_pools[track.name]
+	if pool.is_empty():
+		return
+		
+	# 1. 依序取出該軌道的下一個光柱節點
+	var idx: int = hit_beam_pool_indices[track.name]
+	var effect: Control = pool[idx]
+	hit_beam_pool_indices[track.name] = (idx + 1) % pool.size()
 	
+	# 2. 若極端連打導致該光柱還沒播完就被輪到，先終止上一個 Tween 避免位置/透明度衝突
+	if effect.has_meta("active_tween"):
+		var old_tween: Tween = effect.get_meta("active_tween")
+		if old_tween != null and old_tween.is_valid():
+			old_tween.kill()
+			
+	var effect_style = Global.get("hit_effect_style")
+	if effect_style == null:
+		effect_style = 1
+		
 	var effect_height = 350.0 * Global.effect_height_ratio
 	
-	if !effect_style:
-		# ==========================================
-		# [模式 0] 舊版 TextureRect 實作
-		# ==========================================
-		var effect = TextureRect.new()
-		effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		
-		var grad_tex = GradientTexture2D.new()
-		grad_tex.fill_from = Vector2(0, 1)
-		grad_tex.fill_to = Vector2(0, 0)
-		
-		var grad = Gradient.new()
-		grad.set_color(0, hit_color) 
-		grad.set_color(1, Color(hit_color.r, hit_color.g, hit_color.b, 0.0)) 
-		grad_tex.gradient = grad
-		effect.texture = grad_tex
-		
+	# 3. 重置狀態並顯示
+	effect.modulate.a = 1.0
+	effect.visible = true
+	
+	var t = create_tween().set_parallel(true)
+	effect.set_meta("active_tween", t)
+	
+	if !effect_style and effect is TextureRect:
+		effect.texture = _get_cached_gradient_texture(hit_color)
 		effect.size = Vector2(note.hit_width, effect_height)
 		effect.position = Vector2(note.position.x - (note.hit_width / 2.0), -effect_height + 10.0)
 		
-		note.get_parent().add_child(effect)
-		
-		var t = create_tween().set_parallel(true)
 		t.tween_property(effect, "position:y", effect.position.y - 30.0, 0.2)
 		t.tween_property(effect, "modulate:a", 0.0, 0.2)
-		t.chain().tween_callback(effect.queue_free)
-		
-	else:
-		var effect = ColorRect.new()
-		effect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		
-		# ★ 讓光暈寬度大幅向外擴展，給予光霧自然消散的空間
+	elif effect is ColorRect:
 		var wider_width = max(note.hit_width * 2.0, note.hit_width + 120.0)
 		effect.size = Vector2(wider_width, effect_height)
-		
-		# 重新居中
 		effect.position = Vector2(note.position.x - (wider_width / 2.0), -effect_height + 25.0)
-		
-		effect.material = blur_effect_material
 		effect.color = hit_color
 		
-		note.get_parent().add_child(effect)
-		
-		# 動畫：向上微浮並漸隱
-		var t = create_tween().set_parallel(true)
 		t.tween_property(effect, "position:y", effect.position.y - 25.0, 0.22).set_ease(Tween.EASE_OUT)
 		t.tween_property(effect, "modulate:a", 0.0, 0.22).set_ease(Tween.EASE_IN)
-		t.chain().tween_callback(effect.queue_free)
 		
-		
-	_play_pooled_particle(note.get_parent(), note.position.x, note.hit_width, hit_color)
+	# 4. 播完後隱藏歸還，不銷毀節點
+	t.chain().tween_callback(func():
+		if is_instance_valid(effect):
+			effect.visible = false
+	)
+	
+	_play_pooled_particle(track, note.position.x, note.hit_width, hit_color)
 	
 func reset_combo_from_miss():
 	current_combo = 0
 	_show_feedback("MISS")
 
 func _on_pause_button_pressed():
+	if is_intro_playing:
+		return
 	if get_tree().paused:
 		get_tree().paused = false
 		audio_player.stream_paused = false
@@ -1211,7 +1274,7 @@ func _on_pause_button_pressed():
 		pause_button.text = "▶" 
 
 func _on_restart_button_pressed():
-	Transition.reload_scene()
+	Transition.reload_scene(true)
 
 func _on_quit_button_pressed():
 	#back to Song Select
@@ -1320,17 +1383,6 @@ func load_external_image(path: String) -> Texture2D:
 	print("找不到圖片檔案或讀取失敗：", path)
 	return null
 
-func _get_diff_color(diff_raw: String) -> Color:
-	var upper_diff = diff_raw.to_upper()
-	if "NORMAL" in upper_diff: return Color(0, 0.55, 0.65)
-	elif "HARD" in upper_diff: return Color(0.95, 0.2, 0.25) 
-	elif "MEGA" in upper_diff: return Color(0.6, 0.2, 0.8)
-	elif "GIGA" in upper_diff: return Color(0.4, 0.4, 0.4)
-	elif "CASUAL" in upper_diff: return Color(0, 0.8, 0.5)
-	elif "TERA" in upper_diff: return Color(0, 0, 0)
-
-	return Color(0.5, 0.5, 0.5)
-
 # ==========================================
 # ★ 單曲專屬校準系統
 # ==========================================
@@ -1371,6 +1423,8 @@ func _notification(what):
 		_force_pause()
 
 func _force_pause():
+	if is_intro_playing or get_tree().paused:
+		return
 	if get_tree().paused:
 		return
 	if result_screen.visible or is_ap_animating:
@@ -1380,3 +1434,67 @@ func _force_pause():
 	pause_menu.visible = true
 	if pause_button:
 		pause_button.text = "▶"
+
+func _set_gameplay_ui_visible(is_shown: bool):
+	var alpha = 1.0 if is_shown else 0.0
+	for node in [track_bottom, track_left, track_right, downrect, song_label, progress_bar, combo_label, stats_label, pause_button]:
+		if node:
+			node.modulate.a = alpha
+	if judgement_label:
+		judgement_label.visible = is_shown
+		
+func _play_song_intro():
+	is_intro_playing = true
+	background.modulate = Color(1.0, 1.0, 1.0, 1.0)
+
+	var intro_instance = SONG_INTRO_SCENE.instantiate()
+	add_child(intro_instance)
+	intro_instance.intro_finished.connect(_animate_gameplay_ui_enter)
+	intro_instance.play_intro(
+		Global.current_song_data,
+		Global.current_chart_path,
+		Global.last_selected_diff_index,
+		background,
+		Global.bg_brightness
+	)
+
+func _animate_gameplay_ui_enter():
+
+	if judgement_label:
+		judgement_label.visible = true
+
+	var ui_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	var enter_duration = 0.45
+
+	# 底部軌道由下往上微幅移入 + 淡入
+	if track_bottom:
+		var orig_by = track_bottom.position.y
+		track_bottom.position.y = orig_by + 60.0
+		ui_tween.tween_property(track_bottom, "position:y", orig_by, enter_duration)
+		ui_tween.tween_property(track_bottom, "modulate:a", 1.0, enter_duration)
+
+	# 左側軌道由左往右滑入 + 淡入（若為 MIXER 模式，掛在底下的 left_paddle 會一起滑入）
+	if track_left:
+		var orig_lx = track_left.position.x
+		track_left.position.x = orig_lx - 80.0
+		ui_tween.tween_property(track_left, "position:x", orig_lx, enter_duration)
+		ui_tween.tween_property(track_left, "modulate:a", 1.0, enter_duration)
+
+	# 右側軌道由右往左滑入 + 淡入
+	if track_right:
+		var orig_rx = track_right.position.x
+		track_right.position.x = orig_rx + 80.0
+		ui_tween.tween_property(track_right, "position:x", orig_rx, enter_duration)
+		ui_tween.tween_property(track_right, "modulate:a", 1.0, enter_duration)
+
+	# 其餘 HUD 與底部遮罩同步淡入
+	for node in [downrect, song_label, progress_bar, combo_label, stats_label, pause_button]:
+		if node:
+			ui_tween.tween_property(node, "modulate:a", 1.0, enter_duration)
+
+	ui_tween.chain().tween_callback(_start_gameplay)
+
+func _start_gameplay():
+	is_intro_playing = false
+	if audio_player.stream != null:
+		audio_player.play()

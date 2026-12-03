@@ -1,0 +1,88 @@
+[gd_scene format=3 uid="uid://dd38fevxgbpuw"]
+
+[ext_resource type="FontFile" uid="uid://b6g600ba74gne" path="res://ttf/DynamixFeatureStandard.ttf" id="1_c0jgm"]
+[ext_resource type="Script" uid="uid://cc6c5r04tex54" path="res://gd/song_intro.gd" id="1_e4dhm"]
+[ext_resource type="FontFile" uid="uid://dnbfr5d2wqfw0" path="res://ttf/jf-openhuninn-2.1.ttf" id="2_e4dhm"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_e4dhm"]
+bg_color = Color(0.20285092, 0.20285092, 0.20285092, 0.59000003)
+border_width_left = 9
+border_width_right = 9
+
+[sub_resource type="LabelSettings" id="LabelSettings_6pxcv"]
+font = ExtResource("1_c0jgm")
+font_size = 50
+outline_size = 6
+outline_color = Color(0, 0, 0, 0.56600004)
+
+[sub_resource type="LabelSettings" id="LabelSettings_1gpts"]
+font = ExtResource("2_e4dhm")
+font_size = 80
+outline_size = 8
+outline_color = Color(0, 0, 0, 1)
+
+[sub_resource type="LabelSettings" id="LabelSettings_exiw8"]
+font = ExtResource("2_e4dhm")
+font_size = 30
+
+[sub_resource type="LabelSettings" id="LabelSettings_plek6"]
+font = ExtResource("2_e4dhm")
+font_size = 30
+
+[node name="SongIntro" type="CanvasLayer" unique_id=1224567249]
+layer = 10
+script = ExtResource("1_e4dhm")
+
+[node name="BgBox" type="Panel" parent="." unique_id=1118503978]
+custom_minimum_size = Vector2(1920, 500)
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -20.0
+offset_top = -20.0
+offset_right = 20.0
+offset_bottom = 20.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_e4dhm")
+
+[node name="CenterBox" type="VBoxContainer" parent="." unique_id=104202740]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 14
+
+[node name="DiffLabel" type="Label" parent="CenterBox" unique_id=562514886]
+layout_mode = 2
+text = "MEGA 13"
+label_settings = SubResource("LabelSettings_6pxcv")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="TitleLabel" type="Label" parent="CenterBox" unique_id=984637007]
+layout_mode = 2
+text = "TEST"
+label_settings = SubResource("LabelSettings_1gpts")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="ArtistLabel" type="Label" parent="CenterBox" unique_id=83233802]
+layout_mode = 2
+text = "ARTISIT"
+label_settings = SubResource("LabelSettings_exiw8")
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="CharterLabel" type="Label" parent="CenterBox" unique_id=1678710196]
+layout_mode = 2
+text = "
+CHARTER"
+label_settings = SubResource("LabelSettings_plek6")
+horizontal_alignment = 1
+vertical_alignment = 1

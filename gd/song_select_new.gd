@@ -29,6 +29,8 @@ var current_search_query: String = ""
 var is_filter_open: bool = false
 var is_filtering: bool = false
 var filter_panel_base_y: float = 0.0
+
+var is_starting_game: bool = false
 @onready var bg_image = $BgCover
 # --- 右側資訊板塊 (選定模式) ---
 # --- 左下角資訊區 ---
@@ -216,23 +218,25 @@ func _ready():
 	)
 	
 	btn_play.pressed.connect(func():
-		# 1. 停止音樂
-		if preview_player.playing:
-			preview_player.stop()
-			
-		# 2. 記錄目前選擇的歌曲資料
+		if is_starting_game:
+			return
+		is_starting_game = true
+
+		# 1. 記錄目前選擇的歌曲資料與譜面路徑
 		Global.current_song_data = current_selected_song
-		
-		# 3. 組合出遊戲場景需要的譜面路徑 (移植自舊版的 _update_difficulty_ui)
 		var diffs = current_selected_song.get("difficulty", [])
 		if diffs.size() > 0:
 			var current_diff_raw = diffs[current_diff_index]
-			var current_diff_type = current_diff_raw.split(" ")[0] # 取得 "MEGA", "HARD" 等字串
+			var current_diff_type = current_diff_raw.split(" ")[0]
 			var folder = current_selected_song.get("folder_path", "")
 			Global.current_chart_path = folder + current_diff_type + ".xml"
-			
-		# 4. 切換場景
-		Transition.change_scene("uid://3faac22k1tal")
+
+		# 2. 將試聽播放器交給常駐的 Transition 進行跨場景淡出（不 await，不阻塞）
+		if preview_player.playing:
+			Transition.fade_out_audio(preview_player, 0.6)
+
+		# 3. 零延遲立即切換到遊玩場景
+		Transition.change_scene("uid://3faac22k1tal", true)
 	)
 	
 	difficulty_triangle.pressed.connect(_on_difficulty_triangle_pressed)
@@ -631,7 +635,7 @@ func _enter_selected_mode(song_data: Dictionary):
 	_update_bg_cover(song_data)
 	
 func _return_to_browse_mode():
-	if not is_in_selected_mode: return
+	if not is_in_selected_mode or is_starting_game: return
 	is_in_selected_mode = false
 	left_touch_area.visible = false
 	if right_touch_area:

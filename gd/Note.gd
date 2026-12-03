@@ -17,9 +17,15 @@ var is_head_hit: bool = false
 var is_tail_hit: bool = false
 var is_holding: bool = false
 var is_missed: bool = false
+var is_early_missed: bool = false
+var miss_fade_timer: float = 0.0
+var early_miss_start_y: float = 0.0
 
-var spawn_distance: float = 850.0
+var trigger_threshold_length: float = 1810.0
+var spawn_distance: float = 1200.0
 var body_rect: ColorRect
+var is_side: bool = false
+var opposite_screen_distance: float = 1810.0
 
 var visual: NinePatchRect
 
@@ -29,7 +35,8 @@ func _ready():
 
 func setup_visual(pixel_width: float, is_side_track: bool, note_type: String):
 	type = note_type
-
+	is_side = is_side_track
+	spawn_distance = 850.0 if is_side_track else 940.0
 	# 安全獲取節點（若叫 Visual 則抓取，若還是找不到印出警告）
 	visual = get_node_or_null("Visual") as NinePatchRect
 	if visual == null:
@@ -103,6 +110,8 @@ func _process(delta):
 			is_missed = true
 			if main_scene.has_method("reset_combo_from_miss"):
 				main_scene.reset_combo_from_miss()
+				if type == "HOLD":
+					main_scene.reset_combo_from_miss()
 
 
 	# ==========================================
@@ -113,15 +122,27 @@ func _process(delta):
 	if is_holding and type == "HOLD":
 		head_y = 0.0
 		modulate.a = 1.0
+	elif is_early_missed:
+		# ★ Early Miss 減速淡出流程：從點擊當下的位置下滑 150px 並淡出
+		miss_fade_timer += delta
+		var fade_duration = 0.25
+		var progress = clamp(miss_fade_timer / fade_duration, 0.0, 1.0)
+		var max_drop_distance = 150.0
+		var ease_out = 1.0 - pow(1.0 - progress, 3.0)
+		head_y = early_miss_start_y + ease_out * max_drop_distance
+
+		modulate.a = 1.0 - progress
+		if progress >= 1.0:
+			queue_free()
+			return
 	elif is_head_hit and type == "HOLD":
 		head_y = -(current_time_diff * speed)
-		# ★ 修正 1：不要在這裡壓成 0.4，交給 Shader 的灰色透明度控制即可
 		modulate.a = 1.0
 	elif current_time_diff >= 0:
 		head_y = -(current_time_diff * speed)
 		modulate.a = 1.0
 	else:
-		# 未擊中的 Miss 減速淡出流程 (只有一開始完全沒打中頭部時才觸發)
+		# 未擊中的 Late Miss 減速淡出流程
 		var past_time = -current_time_diff
 		var fade_duration = 0.25
 		var progress = clamp(past_time / fade_duration, 0.0, 1.0)
@@ -136,7 +157,8 @@ func _process(delta):
 
 	position.y = head_y
 
-	if head_y < -spawn_distance or is_head_hit:
+	# ★ Early Miss 時保留音符頭部一起淡出（若想隱藏頭部則維持原本的 or is_head_hit）
+	if head_y < -spawn_distance or (is_head_hit and not is_early_missed):
 		$Visual.visible = false
 	else:
 		$Visual.visible = true
@@ -145,9 +167,17 @@ func _process(delta):
 	if type == "HOLD" and body_rect != null:
 		var tail_diff = tail_time - current_master_time
 		var tail_y = -(tail_diff * speed)
-		var vis_tail_y = max(tail_y, -spawn_distance)
 		
-		var effective_head_y = max(head_y, 0.0) if is_head_hit else head_y
+		# 計算整條 HOLD 的總像素長度
+		var total_hold_length = (tail_time - target_time) * speed
+		
+		# ★ 關鍵判斷：若為側軌且總長度大於 850px，放寬視覺截斷距離至對側螢幕邊緣 (1810px)
+		var is_extended_side_hold = is_side and (total_hold_length > trigger_threshold_length)
+		var current_clip_dist = opposite_screen_distance if is_extended_side_hold else spawn_distance
+		
+		var vis_tail_y = max(tail_y, -current_clip_dist)
+		
+		var effective_head_y = max(head_y, 0.0) if (is_head_hit and not is_early_missed) else head_y
 		var vis_tail_local = vis_tail_y - effective_head_y
 		
 		if tail_diff >= 0.0:
@@ -157,11 +187,24 @@ func _process(delta):
 			body_rect.position.y = -current_height
 			
 			if arrow_material:
-				# 僅需傳入尺寸與狀態，不再需要計算 repeat_count
 				arrow_material.set_shader_parameter("rect_size", body_rect.size)
 				arrow_material.set_shader_parameter("is_holding_active", 1.0 if is_holding else 0.0)
 				arrow_material.set_shader_parameter("is_missed", 1.0 if is_missed else 0.0)
+				
+				# ★ 傳入漸淡參數給 Shader，讓超過 850px（螢幕中心）的後半段產生空間漸淡
+				if is_extended_side_hold:
+					# 計算目前可見長條的「底部」距離判定線多遠
+					var bottom_dist_from_judge = abs(effective_head_y)
+					arrow_material.set_shader_parameter("fade_start_dist", spawn_distance) # 從 850px 開始淡出
+					arrow_material.set_shader_parameter("fade_end_dist", opposite_screen_distance) # 到 1810px 完全透明
+					arrow_material.set_shader_parameter("current_bottom_dist", bottom_dist_from_judge)
+				else:
+					# 短 Hold 不啟用遠端空間漸淡
+					arrow_material.set_shader_parameter("fade_start_dist", 99999.0)
+					arrow_material.set_shader_parameter("fade_end_dist", 99999.0)
+					arrow_material.set_shader_parameter("current_bottom_dist", 0.0)
 			
+			# 頭部剛進入視野時的整體淡入（以實際截斷距離 current_clip_dist 為基準）
 			var emerged_length = head_y + spawn_distance
 			var spawn_fade = clamp(emerged_length / 400.0, 0.0, 1.0)
 			body_rect.color = Color(1.0, 1.0, 1.0, spawn_fade)
@@ -216,6 +259,15 @@ func break_hold():
 	if body_rect != null:
 		body_rect.color = Color(0.4, 0.4, 0.4, 1)
 
+func miss_head():
+	if is_head_hit: return
+	is_head_hit = true
+	is_holding = false
+	is_missed = true
+	is_early_missed = true
+	miss_fade_timer = 0.0
+	early_miss_start_y = position.y
+	
 # ★ 確保音符中途因任何原因被 queue_free 時（例如 Miss 掉落或超時）也能安全關閉粒子
 func _exit_tree():
 	var main_scene = get_tree().current_scene

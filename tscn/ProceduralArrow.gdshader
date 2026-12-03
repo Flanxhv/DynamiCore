@@ -6,11 +6,15 @@ uniform vec4 border_color : source_color = vec4(1.0, 0.8, 0.2, 0.95); // 外框�
 uniform float border_thickness_px = 3.0;                              // 外框固定粗細 (像素，不受縮放影響)
 
 // 狀態控制
+
 uniform float is_holding_active = 0.0; // 1.0 = 長壓按住中
 uniform float is_missed = 0.0;         // 1.0 = 斷條 Miss
 
+uniform float fade_start_dist = 99999.0; // 預設 850.0 (螢幕中心)
+uniform float fade_end_dist = 99999.0;   // 預設 1810.0 (對側螢幕邊緣)
+uniform float current_bottom_dist = 0.0; // 長條底部目前距離判定線的像素距離
 // 當前矩形像素尺寸 (由 GDScript 每幀更新)
-uniform vec2 rect_size = vec2(30.0, 100.0);
+uniform vec2 rect_size;
 
 void fragment() {
     vec2 uv = UV;
@@ -51,4 +55,13 @@ void fragment() {
 
     // 乘上節點淡入淡出透明度
     COLOR = col * COLOR;
+	
+	float dist_from_bottom = (1.0 - UV.y) * rect_size.y;
+	float total_dist_from_judge = current_bottom_dist + dist_from_bottom;
+
+	// 在 850px（螢幕中心）到 1810px（對側底邊）之間做平滑漸淡
+	// 為了讓「稍微帶著後面部分漸淡」更集中、不至於整片太淡，可把結束距離設在例如 1350.0
+	float edge_fade = 1.0 - smoothstep(fade_start_dist, fade_start_dist + 1350.0, total_dist_from_judge);
+	
+	COLOR.a *= edge_fade;
 }
